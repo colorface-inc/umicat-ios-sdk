@@ -1,0 +1,170 @@
+import Foundation
+
+/// The umicat AI service client for iOS (ADR-069 / ADR-071).
+///
+/// A game built elsewhere calls a umicat AI service over HTTPS: sign in, get a
+/// short-lived token, then `act` / `complete`. No model key ships in the app —
+/// the token works only for this one service. On iOS the sign-in proves the
+/// caller is this app with **App Attest** over a server-issued nonce; nothing
+/// secret lives in the binary.
+///
+/// ```swift
+/// let ai = UmicatAI(projectId: "svc-123")
+/// let reply = try await ai.act(ActRequest(playbook: "suspect"))
+/// print(reply.say ?? "")
+/// ```
+public final class UmicatAI {
+
+    public private(set) var projectId: String
+    public var baseURL: URL
+    /// A umicat personal access token for developing without App Attest (editor/dev only).
+    /// Setting it makes sign-in use `/dev/session`. Never ship one in a release build.
+    public var devToken: String?
+    /// Dev session only: call the playbooks as they are in the workspace, unreleased.
+    public var useDrafts: Bool = false
+    /// Dev session only: a made-up reply with no model call — free, never billed.
+    public var fakeReplies: Bool = false
+
+    public var isDevSession: Bool { devToken != nil }
+
+    private var token: String?
+    private var tokenExpiry: Date = .distantPast
+    private let session: URLSession
+    private let keyIdDefaultsKey: String
+
+    public init(projectId: String, baseURL: URL = URL(string: "https://api.umicat.ai")!,
+                session: URLSession = .shared) {
+        self.projectId = projectId
+        self.baseURL = baseURL
+        self.session = session
+        self.keyIdDefaultsKey = "ai.umicat.appattest.keyId.\(projectId)"
+    }
+
+    public func configure(projectId: String) {
+        self.projectId = projectId
+    }
+
+    // ── the calls ────────────────────────────────────────────────────────────
+
+    public func act(_ request: ActRequest) async throws -> ActResponse {
+        try await call(path: "act", query: actQuery(), body: request)
+    }
+
+    public func complete(_ request: CompleteRequest) async throws -> CompleteResponse {
+        try await call(path: "complete", query: fakeReplies && isDevSession ? [URLQueryItem(name: "fake", value: "1")] : [], body: request)
+    }
+
+    /// Sign in now. Normally you don't call this — `act`/`complete` sign in on
+    /// demand and renew on a 401 — but it is here for warming up at launch.
+    public func signIn() async throws {
+        try await ensureToken(force: true)
+    }
+
+    private func actQuery() -> [URLQueryItem] {
+        guard isDevSession else { return [] }
+        var q: [URLQueryItem] = []
+        if useDrafts { q.append(URLQueryItem(name: "playbooks", value: "draft")) }
+        if fakeReplies { q.append(URLQueryItem(name: "fake", value: "1")) }
+        return q
+    }
+
+    private func call<Req: Encodable, Res: Decodable>(path: String, query: [URLQueryItem], body: Req) async throws -> Res {
+        try await ensureToken(force: false)
+        do {
+            return try await post(path: path, query: query, body: body, bearer: token)
+        } catch let e as UmicatError where e.code == .unauthorized {
+            // The token expired or was rejected: sign in again with one fresh
+            // attestation and retry exactly once.
+            try await ensureToken(force: true)
+            return try await post(path: path, query: query, body: body, bearer: token)
+        }
+    }
+
+    // ── sign-in ────────────────────────────────────────────────────────────
+
+    private func ensureToken(force: Bool) async throws {
+        if projectId.isEmpty {
+            throw UmicatError(code: .notConfigured, status: 0, message: "call configure(projectId:) first")
+        }
+        if !force, token != nil, tokenExpiry.timeIntervalSinceNow > 30 { return }
+        let session: SessionResponse = isDevSession ? try await devSignIn() : try await appleSignIn()
+        token = session.token
+        tokenExpiry = Date(timeIntervalSince1970: TimeInterval(session.expiresAt) / 1000.0)
+    }
+
+    private func devSignIn() async throws -> SessionResponse {
+        guard let devToken else { throw UmicatError(code: .notConfigured, status: 0, message: "no dev token") }
+        return try await post(path: "dev/session", query: [], body: EmptyBody(), bearer: devToken)
+    }
+
+    private func appleSignIn() async throws -> SessionResponse {
+        let nonce: NonceResponse = try await post(path: "apple/nonce", query: [], body: EmptyBody(), bearer: nil)
+        let stored = UserDefaults.standard.string(forKey: keyIdDefaultsKey)
+        do {
+            return try await appleSession(nonce: nonce.nonce, storedKeyId: stored)
+        } catch let e as UmicatError where e.code == .forbidden && stored != nil && e.message.contains("not registered") {
+            // The server lost our key (or it never registered): drop it and attest fresh.
+            UserDefaults.standard.removeObject(forKey: keyIdDefaultsKey)
+            let fresh: NonceResponse = try await post(path: "apple/nonce", query: [], body: EmptyBody(), bearer: nil)
+            return try await appleSession(nonce: fresh.nonce, storedKeyId: nil)
+        }
+    }
+
+    private func appleSession(nonce: String, storedKeyId: String?) async throws -> SessionResponse {
+        let signed = try await AppAttestProvider.sign(nonce: nonce, storedKeyId: storedKeyId)
+        let body = AppleSessionBody(nonce: nonce, keyId: signed.keyId,
+                                    attestation: signed.attestation, assertion: signed.assertion)
+        let resp: SessionResponse = try await post(path: "apple/session", query: [], body: body, bearer: nil)
+        UserDefaults.standard.set(signed.keyId, forKey: keyIdDefaultsKey)
+        return resp
+    }
+
+    // ── HTTP ─────────────────────────────────────────────────────────────────
+
+    private func post<Req: Encodable, Res: Decodable>(path: String, query: [URLQueryItem], body: Req, bearer: String?) async throws -> Res {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("ext/v1/ai-services/\(projectId)/\(path)"),
+                                  resolvingAgainstBaseURL: false)!
+        if !query.isEmpty { comps.queryItems = query }
+        var req = URLRequest(url: comps.url!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let bearer { req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
+        let encoder = JSONEncoder()
+        req.httpBody = try encoder.encode(body)
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw UmicatError(code: .transport, status: 0, message: error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw UmicatError(code: .transport, status: 0, message: "no HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw UmicatError.fromStatus(http.statusCode, message: messageFrom(data) ?? "request failed")
+        }
+        do {
+            return try JSONDecoder().decode(Res.self, from: data)
+        } catch {
+            throw UmicatError(code: .server, status: http.statusCode, message: "could not read the reply: \(error.localizedDescription)")
+        }
+    }
+
+    private func messageFrom(_ data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return (obj["message"] as? String) ?? (obj["error"] as? String)
+    }
+
+    // ── wire types ───────────────────────────────────────────────────────────
+
+    private struct EmptyBody: Encodable {}
+    private struct NonceResponse: Decodable { let nonce: String; let expiresAt: Int64 }
+    private struct SessionResponse: Decodable { let token: String; let expiresAt: Int64; let steamId: String? }
+    private struct AppleSessionBody: Encodable {
+        let nonce: String
+        let keyId: String
+        let attestation: String?
+        let assertion: String?
+    }
+}
