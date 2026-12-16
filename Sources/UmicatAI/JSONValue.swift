@@ -50,3 +50,12 @@ public enum JSONValue: Codable, Equatable {
         }
     }
 }
+
+// Literals, so a task's variables read as what they are:
+//     ai.task("name_item", variables: ["rarity": "rare", "level": 12])
+extension JSONValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral, ExpressibleByBooleanLiteral {
+    public init(stringLiteral value: String) { self = .string(value) }
+    public init(integerLiteral value: Int) { self = .integer(value) }
+    public init(floatLiteral value: Double) { self = .number(value) }
+    public init(booleanLiteral value: Bool) { self = .bool(value) }
+}

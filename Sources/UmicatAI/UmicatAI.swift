@@ -50,6 +50,28 @@ public final class UmicatAI {
         try await call(path: "act", query: actQuery(), body: request)
     }
 
+    /// Run a task: a prompt you wrote in the AI service project
+    /// (`public/tasks/<name>.md`), by name, with the values it declares. The app
+    /// never sends the prompt.
+    ///
+    ///     let out = try await ai.task("name_item", variables: ["rarity": "rare", "level": 12])
+    ///
+    /// A value that does not fit what the task declares throws with status 400 and a
+    /// message naming the variable; no model is called. A task whose output is
+    /// `one-of` answers with one of its choices, or `ok == false` and no text when
+    /// the model's answer was none of them — check `ok`.
+    public func task(_ name: String, variables: [String: JSONValue] = [:]) async throws -> CompleteResponse {
+        var q: [URLQueryItem] = []
+        if isDevSession {
+            if useDrafts { q.append(URLQueryItem(name: "tasks", value: "draft")) }
+            if fakeReplies { q.append(URLQueryItem(name: "fake", value: "1")) }
+        }
+        return try await call(path: "task", query: q, body: TaskRequest(task: name, variables: variables))
+    }
+
+    /// A completion whose PROMPT the app supplies. A released app gets 403 from
+    /// this unless the project's owner turned on "Accept prompts written in the
+    /// game" — use `task` instead. It always works in a developer session.
     public func complete(_ request: CompleteRequest) async throws -> CompleteResponse {
         try await call(path: "complete", query: fakeReplies && isDevSession ? [URLQueryItem(name: "fake", value: "1")] : [], body: request)
     }

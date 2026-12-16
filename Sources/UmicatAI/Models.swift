@@ -57,6 +57,12 @@ public struct ActResponse: Codable {
     public var usage: UmicatUsage?
 }
 
+/// What `task(_:variables:)` sends: the task's name and the values it declares.
+struct TaskRequest: Codable {
+    var task: String
+    var variables: [String: JSONValue]
+}
+
 public struct CompleteRequest: Codable {
     public var prompt: String
     public var system: String?
