@@ -11,12 +11,28 @@ SDK); this SDK only wraps it. Policy is all server-side — no secret ships here
 - `AppAttestProvider.swift` — DCAppAttestService: first sign-in attests a fresh
   key, later ones assert with the stored keyId (UserDefaults, per project). The
   server's clientData is the nonce string, so clientDataHash = SHA256(nonce).
+- `GameCenterIdentityProvider.swift` — optional player identity
+  (`playerIdentity: .gameCenter`, default `.none`). Behind the internal
+  `PlayerIdentityProvider` protocol (tests fake it). If `GKLocalPlayer.local`
+  is authenticated, `/apple/session` gets an `identity` object
+  (`type/playerId/publicKeyUrl/signature/salt/timestamp`, timestamp = JSON
+  number ms) — fetched FRESH on every sign-in, because the server accepts each
+  signature once and only within 10 minutes. Not authenticated → no `identity`
+  key (server applies the developer's rule; a 403 surfaces as `.forbidden`).
+  Fetch fails while authenticated → `.identityUnavailable`, never a silent
+  anonymous downgrade. The SDK never shows Game Center UI. `currentPlayerId` =
+  the session's `steamId` (`gc:<teamPlayerID>` / `anon:apple:<random>`).
+  Server side: `AiServiceExtService` + `DefaultPlayerIdentityVerifier`.
 - Surface mirrors the engine SDKs (configure/act/complete/signIn, isDevSession,
   useDrafts/fakeReplies, the error-code set).
 
-**Validation:** `swift build` compiles. The dev-token layer-3 e2e runs against
+**Validation:** `swift build` compiles; `swift test` runs
+`Tests/UmicatAITests` (URLProtocol stub + fake App Attest + fake Game Center —
+the internal `init(…identityProvider:attest:)` is the seam). The dev-token layer-3 e2e runs against
 prod with no device; real App Attest is layer 4-5 (a real device + an App Store
-Connect app record), deferred like the engines' real-Steam-library launch.
+Connect app record), deferred like the engines' real-Steam-library launch. Real
+Game Center identity (a signed-in player on a device, verified by prod) is
+likewise unverified until a device run.
 
 Related: ADR-071, the Android SDK (umicat-android-sdk), the engine SDKs
 (umicat-{godot,unity,unreal}-sdk).

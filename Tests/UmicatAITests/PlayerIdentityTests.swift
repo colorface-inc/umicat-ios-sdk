@@ -1,0 +1,227 @@
+import XCTest
+@testable import UmicatAI
+
+// ── fakes ────────────────────────────────────────────────────────────────────
+
+/// A stand-in for Game Center: every fetch returns a new salt/signature/timestamp,
+/// as the real one does.
+final class FakeIdentityProvider: PlayerIdentityProvider {
+    var isAuthenticated: Bool
+    var error: Error?
+    private(set) var fetches = 0
+
+    init(authenticated: Bool, error: Error? = nil) { self.isAuthenticated = authenticated; self.error = error }
+
+    func fetchProof() async throws -> IdentityProof {
+        fetches += 1
+        if let error { throw error }
+        return IdentityProof(playerId: "T:_player1",
+                             publicKeyUrl: "https://static.gc.apple.com/public-key/gc-prod-10.cer",
+                             signature: Data("sig-\(fetches)".utf8).base64EncodedString(),
+                             salt: Data("salt-\(fetches)".utf8).base64EncodedString(),
+                             timestamp: 1_766_000_000_000 + UInt64(fetches))
+    }
+}
+
+/// Records every request and answers with a scripted handler.
+final class StubURLProtocol: URLProtocol {
+    struct Seen { let path: String; let body: [String: Any] }
+    static var handler: ((URLRequest, [String: Any]) -> (Int, [String: Any]))?
+    static var seen: [Seen] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let body = Self.readBody(request)
+        Self.seen.append(Seen(path: request.url!.path, body: body))
+        let (status, json) = Self.handler!(request, body)
+        let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                   headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: json))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    /// URLSession hands a URLProtocol the body as a stream, not httpBody.
+    private static func readBody(_ request: URLRequest) -> [String: Any] {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buf, maxLength: buf.count)
+                if n <= 0 { break }
+                data.append(buf, count: n)
+            }
+        }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+}
+
+// ── tests ────────────────────────────────────────────────────────────────────
+
+final class PlayerIdentityTests: XCTestCase {
+
+    private var projectId = ""
+
+    override func setUp() {
+        projectId = "svc-test-\(UUID().uuidString)"
+        StubURLProtocol.seen = []
+        StubURLProtocol.handler = nil
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: "ai.umicat.appattest.keyId.\(projectId)")
+    }
+
+    /// A client wired to the stub HTTP layer, a fake App Attest, and `provider`.
+    private func client(_ identity: PlayerIdentity, _ provider: FakeIdentityProvider) -> UmicatAI {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        return UmicatAI(projectId: projectId, baseURL: URL(string: "https://api.test")!,
+                        session: URLSession(configuration: config), playerIdentity: identity,
+                        identityProvider: provider,
+                        attest: { _, keyId in
+                            AppAttestProvider.Signed(keyId: keyId ?? "key-1",
+                                                     attestation: keyId == nil ? "att" : nil,
+                                                     assertion: keyId == nil ? nil : "asr")
+                        })
+    }
+
+    /// A service that signs in (steamId depends on whether identity came) and
+    /// answers act; `actStatuses` scripts the act replies in order.
+    private func serve(actStatuses: [Int] = [200], sessionStatus: Int = 200, sessionMessage: String = "") {
+        var acts = actStatuses
+        var sessions = 0
+        StubURLProtocol.handler = { req, body in
+            let path = req.url!.path
+            if path.hasSuffix("/apple/nonce") {
+                return (200, ["nonce": "n-\(sessions)", "expiresAt": 9_999_999_999_999])
+            }
+            if path.hasSuffix("/apple/session") {
+                sessions += 1
+                if sessionStatus != 200 { return (sessionStatus, ["message": sessionMessage]) }
+                let who = (body["identity"] as? [String: Any]).map { "gc:\($0["playerId"]!)" } ?? "anon:apple:abc"
+                return (200, ["token": "tok-\(sessions)", "expiresAt": 9_999_999_999_999, "steamId": who])
+            }
+            if path.hasSuffix("/act") {
+                let status = acts.isEmpty ? 200 : acts.removeFirst()
+                return status == 200 ? (200, ["ok": true, "say": "hi"]) : (status, ["message": "expired"])
+            }
+            return (404, ["message": "no route \(path)"])
+        }
+    }
+
+    private var sessionBodies: [[String: Any]] {
+        StubURLProtocol.seen.filter { $0.path.hasSuffix("/apple/session") }.map(\.body)
+    }
+
+    func testGameCenterAttachesIdentityWithWireNamesAndTypes() async throws {
+        let gc = FakeIdentityProvider(authenticated: true)
+        let ai = client(.gameCenter, gc)
+        serve()
+
+        try await ai.signIn()
+
+        XCTAssertEqual(sessionBodies.count, 1)
+        let id = try XCTUnwrap(sessionBodies[0]["identity"] as? [String: Any])
+        XCTAssertEqual(Set(id.keys), ["type", "playerId", "publicKeyUrl", "signature", "salt", "timestamp"])
+        XCTAssertEqual(id["type"] as? String, "gamecenter")
+        XCTAssertEqual(id["playerId"] as? String, "T:_player1")
+        XCTAssertEqual(id["publicKeyUrl"] as? String, "https://static.gc.apple.com/public-key/gc-prod-10.cer")
+        XCTAssertEqual(id["signature"] as? String, Data("sig-1".utf8).base64EncodedString())
+        XCTAssertEqual(id["salt"] as? String, Data("salt-1".utf8).base64EncodedString())
+        // A JSON number, not a string.
+        let ts = try XCTUnwrap(id["timestamp"] as? NSNumber)
+        XCTAssertFalse(id["timestamp"] is String)
+        XCTAssertEqual(ts.uint64Value, 1_766_000_000_001)
+        // The App Attest fields are still there.
+        XCTAssertEqual(sessionBodies[0]["keyId"] as? String, "key-1")
+        XCTAssertEqual(sessionBodies[0]["attestation"] as? String, "att")
+        XCTAssertEqual(ai.currentPlayerId, "gc:T:_player1")
+    }
+
+    func testNoneSendsNoIdentityAndNeverTouchesGameCenter() async throws {
+        let gc = FakeIdentityProvider(authenticated: true)
+        let ai = client(.none, gc)
+        serve()
+
+        try await ai.signIn()
+
+        XCTAssertNil(sessionBodies[0]["identity"])
+        XCTAssertFalse(sessionBodies[0].keys.contains("identity"))
+        XCTAssertEqual(gc.fetches, 0)
+        XCTAssertEqual(ai.currentPlayerId, "anon:apple:abc")
+    }
+
+    func testDefaultIsNone() {
+        XCTAssertEqual(UmicatAI(projectId: "x").playerIdentity, .none)
+    }
+
+    func testNotAuthenticatedSignsInWithoutIdentity() async throws {
+        let gc = FakeIdentityProvider(authenticated: false)
+        let ai = client(.gameCenter, gc)
+        serve()
+
+        try await ai.signIn()
+
+        XCTAssertFalse(sessionBodies[0].keys.contains("identity"))
+        XCTAssertEqual(gc.fetches, 0)
+        XCTAssertEqual(ai.currentPlayerId, "anon:apple:abc")
+    }
+
+    func testReSignInAfter401FetchesFreshSignature() async throws {
+        let gc = FakeIdentityProvider(authenticated: true)
+        let ai = client(.gameCenter, gc)
+        serve(actStatuses: [200, 401, 200])
+
+        _ = try await ai.act(ActRequest(playbook: "p"))   // signs in, act ok
+        let reply = try await ai.act(ActRequest(playbook: "p"))   // 401 → re-sign → retry ok
+        XCTAssertEqual(reply.say, "hi")
+
+        XCTAssertEqual(gc.fetches, 2)
+        XCTAssertEqual(sessionBodies.count, 2)
+        let first = try XCTUnwrap(sessionBodies[0]["identity"] as? [String: Any])
+        let second = try XCTUnwrap(sessionBodies[1]["identity"] as? [String: Any])
+        XCTAssertNotEqual(first["salt"] as? String, second["salt"] as? String)
+        XCTAssertNotEqual(first["signature"] as? String, second["signature"] as? String)
+        XCTAssertNotEqual((first["timestamp"] as? NSNumber), (second["timestamp"] as? NSNumber))
+        // The second sign-in asserts with the stored key instead of attesting again.
+        XCTAssertEqual(sessionBodies[1]["assertion"] as? String, "asr")
+    }
+
+    func testSignatureFailureFailsSignInInsteadOfDroppingIdentity() async throws {
+        struct GKFailure: Error {}
+        let gc = FakeIdentityProvider(authenticated: true, error: GKFailure())
+        let ai = client(.gameCenter, gc)
+        serve()
+
+        do {
+            try await ai.signIn()
+            XCTFail("sign-in should fail")
+        } catch let e as UmicatError {
+            XCTAssertEqual(e.code, .identityUnavailable)
+            XCTAssertTrue(e.message.contains("Game Center"), e.message)
+        }
+        XCTAssertTrue(sessionBodies.isEmpty, "no anonymous session may be sent in its place")
+        XCTAssertNil(ai.currentPlayerId)
+    }
+
+    func testServerRefusalForUnidentifiedPlayerSurfacesItsMessage() async throws {
+        let gc = FakeIdentityProvider(authenticated: false)
+        let ai = client(.gameCenter, gc)
+        let sentence = "this game needs players to sign in to Game Center to use its AI"
+        serve(sessionStatus: 403, sessionMessage: sentence)
+
+        do {
+            try await ai.signIn()
+            XCTFail("sign-in should fail")
+        } catch let e as UmicatError {
+            XCTAssertEqual(e.code, .forbidden)
+            XCTAssertEqual(e.status, 403)
+            XCTAssertEqual(e.message, sentence)
+        }
+    }
+}

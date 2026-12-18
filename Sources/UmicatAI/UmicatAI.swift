@@ -27,21 +27,49 @@ public final class UmicatAI {
 
     public var isDevSession: Bool { devToken != nil }
 
+    /// Opt in to a player identity at sign-in. Default `.none`: an anonymous
+    /// device, as before. With `.gameCenter`, a signed-in Game Center player's
+    /// identity proof is attached to every App Attest sign-in (a fresh one each
+    /// time); the SDK never shows Game Center UI. Takes effect at the next
+    /// sign-in — after the player signs in to Game Center, call `signIn()` to
+    /// switch the session to them.
+    public var playerIdentity: PlayerIdentity = .none
+
+    /// The signed-in player as the service counts them: `gc:<teamPlayerID>`
+    /// with a Game Center identity, `anon:apple:<random>` without one. `nil`
+    /// until the first sign-in.
+    public private(set) var currentPlayerId: String?
+
     private var token: String?
     private var tokenExpiry: Date = .distantPast
     private let session: URLSession
     private let keyIdDefaultsKey: String
+    private let identityProvider: PlayerIdentityProvider
+    private let attest: (_ nonce: String, _ storedKeyId: String?) async throws -> AppAttestProvider.Signed
 
-    public init(projectId: String, baseURL: URL = URL(string: "https://api.umicat.ai")!,
-                session: URLSession = .shared) {
+    public convenience init(projectId: String, baseURL: URL = URL(string: "https://api.umicat.ai")!,
+                            session: URLSession = .shared, playerIdentity: PlayerIdentity = .none) {
+        self.init(projectId: projectId, baseURL: baseURL, session: session, playerIdentity: playerIdentity,
+                  identityProvider: GameCenterIdentityProvider(),
+                  attest: { nonce, keyId in try await AppAttestProvider.sign(nonce: nonce, storedKeyId: keyId) })
+    }
+
+    /// The seams tests fake: Game Center and App Attest.
+    init(projectId: String, baseURL: URL, session: URLSession, playerIdentity: PlayerIdentity,
+         identityProvider: PlayerIdentityProvider,
+         attest: @escaping (_ nonce: String, _ storedKeyId: String?) async throws -> AppAttestProvider.Signed) {
         self.projectId = projectId
         self.baseURL = baseURL
         self.session = session
+        self.playerIdentity = playerIdentity
+        self.identityProvider = identityProvider
+        self.attest = attest
         self.keyIdDefaultsKey = "ai.umicat.appattest.keyId.\(projectId)"
     }
 
-    public func configure(projectId: String) {
+    public func configure(projectId: String, playerIdentity: PlayerIdentity = .none) {
         self.projectId = projectId
+        self.playerIdentity = playerIdentity
     }
 
     // ── the calls ────────────────────────────────────────────────────────────
@@ -111,6 +139,7 @@ public final class UmicatAI {
         if !force, token != nil, tokenExpiry.timeIntervalSinceNow > 30 { return }
         let session: SessionResponse = isDevSession ? try await devSignIn() : try await appleSignIn()
         token = session.token
+        currentPlayerId = session.steamId
         tokenExpiry = Date(timeIntervalSince1970: TimeInterval(session.expiresAt) / 1000.0)
     }
 
@@ -133,12 +162,33 @@ public final class UmicatAI {
     }
 
     private func appleSession(nonce: String, storedKeyId: String?) async throws -> SessionResponse {
-        let signed = try await AppAttestProvider.sign(nonce: nonce, storedKeyId: storedKeyId)
+        // Identity first, so a failure here costs no App Attest key. A fresh
+        // signature every time: the service accepts each one once.
+        let identity = try await identityProof()
+        let signed = try await attest(nonce, storedKeyId)
         let body = AppleSessionBody(nonce: nonce, keyId: signed.keyId,
-                                    attestation: signed.attestation, assertion: signed.assertion)
+                                    attestation: signed.attestation, assertion: signed.assertion,
+                                    identity: identity)
         let resp: SessionResponse = try await post(path: "apple/session", query: [], body: body, bearer: nil)
         UserDefaults.standard.set(signed.keyId, forKey: keyIdDefaultsKey)
         return resp
+    }
+
+    /// The Game Center proof for this sign-in, or nil to sign in without
+    /// identity (`.none`, or the player is not signed in to Game Center — the
+    /// service then applies the developer's rule for unidentified players). A
+    /// signed-in player whose proof can't be fetched fails the sign-in: the
+    /// service refuses a failed proof rather than downgrading it, and so do we.
+    private func identityProof() async throws -> IdentityProof? {
+        guard playerIdentity == .gameCenter, identityProvider.isAuthenticated else { return nil }
+        do {
+            return try await identityProvider.fetchProof()
+        } catch let e as UmicatError {
+            throw e
+        } catch {
+            throw UmicatError(code: .identityUnavailable, status: 0,
+                              message: "could not get the Game Center identity signature: \(error.localizedDescription)")
+        }
     }
 
     // ── HTTP ─────────────────────────────────────────────────────────────────
@@ -188,5 +238,6 @@ public final class UmicatAI {
         let keyId: String
         let attestation: String?
         let assertion: String?
+        let identity: IdentityProof?   // omitted from the JSON when nil
     }
 }

@@ -7,6 +7,7 @@ public struct UmicatError: Error, CustomStringConvertible {
     public enum Code {
         case notConfigured          // configure(projectId:) was never called
         case attestationUnavailable // App Attest is not supported here (simulator, Mac, old OS)
+        case identityUnavailable    // playerIdentity is .gameCenter, the player is signed in, but the identity signature could not be fetched
         case badRequest             // 400
         case unauthorized           // 401 — the token or attestation was refused; the SDK already retried once
         case paymentRequired        // 402 — the developer's budget or credits are out
