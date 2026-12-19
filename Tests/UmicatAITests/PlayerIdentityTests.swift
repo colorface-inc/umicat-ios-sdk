@@ -92,7 +92,8 @@ final class PlayerIdentityTests: XCTestCase {
 
     /// A service that signs in (steamId depends on whether identity came) and
     /// answers act; `actStatuses` scripts the act replies in order.
-    private func serve(actStatuses: [Int] = [200], sessionStatus: Int = 200, sessionMessage: String = "") {
+    private func serve(actStatuses: [Int] = [200], sessionStatus: Int = 200, sessionMessage: String = "",
+                       actTruncated: Bool = false) {
         var acts = actStatuses
         var sessions = 0
         StubURLProtocol.handler = { req, body in
@@ -108,7 +109,9 @@ final class PlayerIdentityTests: XCTestCase {
             }
             if path.hasSuffix("/act") {
                 let status = acts.isEmpty ? 200 : acts.removeFirst()
-                return status == 200 ? (200, ["ok": true, "say": "hi"]) : (status, ["message": "expired"])
+                var reply: [String: Any] = ["ok": true, "say": "hi"]
+                if actTruncated { reply["truncated"] = true }
+                return status == 200 ? (200, reply) : (status, ["message": "expired"])
             }
             return (404, ["message": "no route \(path)"])
         }
@@ -223,5 +226,28 @@ final class PlayerIdentityTests: XCTestCase {
             XCTAssertEqual(e.status, 403)
             XCTAssertEqual(e.message, sentence)
         }
+    }
+
+    // MARK: request options and reply flags
+
+    func testDepthAndCapGoOutInOptionsAndTruncatedComesBack() async throws {
+        serve(actTruncated: true)
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        let r = try await ai.act(ActRequest(playbook: "p", options: UmicatOptions(maxTokens: 50, depth: "complex")))
+        let act = StubURLProtocol.seen.last { $0.path.hasSuffix("/act") }!.body
+        let opts = act["options"] as! [String: Any]
+        XCTAssertEqual(opts["depth"] as? String, "complex")
+        XCTAssertEqual(opts["maxTokens"] as? Int, 50)
+        XCTAssertEqual(r.truncated, true)
+    }
+
+    func testNoDepthNoCapSendsNeitherAndAWholeReplyIsNotTruncated() async throws {
+        serve()
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        let r = try await ai.act(ActRequest(playbook: "p", options: UmicatOptions(temperature: 0.5)))
+        let opts = StubURLProtocol.seen.last { $0.path.hasSuffix("/act") }!.body["options"] as! [String: Any]
+        XCTAssertNil(opts["depth"])
+        XCTAssertNil(opts["maxTokens"])
+        XCTAssertNil(r.truncated)
     }
 }

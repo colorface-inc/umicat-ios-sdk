@@ -20,10 +20,14 @@ public struct UmicatActionDef: Codable {
 
 public struct UmicatOptions: Codable {
     public var model: String?
+    /// Caps the reply. Leave it nil and the reply may be as long as the model allows.
     public var maxTokens: Int?
     public var temperature: Double?
-    public init(model: String? = nil, maxTokens: Int? = nil, temperature: Double? = nil) {
-        self.model = model; self.maxTokens = maxTokens; self.temperature = temperature
+    /// "simple" (the default) or "complex": which of the models set in your AI
+    /// service's Routing answers. The game never names a model.
+    public var depth: String?
+    public init(model: String? = nil, maxTokens: Int? = nil, temperature: Double? = nil, depth: String? = nil) {
+        self.model = model; self.maxTokens = maxTokens; self.temperature = temperature; self.depth = depth
     }
 }
 
@@ -69,8 +73,10 @@ public struct CompleteRequest: Codable {
     public var prompt: String
     public var system: String?
     public var maxTokens: Int?
-    public init(prompt: String, system: String? = nil, maxTokens: Int? = nil) {
-        self.prompt = prompt; self.system = system; self.maxTokens = maxTokens
+    /// "simple" (the default) or "complex" — see `UmicatOptions.depth`.
+    public var depth: String?
+    public init(prompt: String, system: String? = nil, maxTokens: Int? = nil, depth: String? = nil) {
+        self.prompt = prompt; self.system = system; self.maxTokens = maxTokens; self.depth = depth
     }
 }
 

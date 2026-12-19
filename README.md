@@ -16,7 +16,7 @@ Swift Package Manager — in Xcode, *File → Add Package Dependencies…*, or i
 `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/colorface-inc/umicat-ios-sdk", from: "0.3.0")
+.package(url: "https://github.com/colorface-inc/umicat-ios-sdk", from: "0.3.1")
 ```
 
 App Attest needs the **App Attest capability** in your target (Signing &
@@ -64,6 +64,11 @@ always works in a developer session:
 ```swift
 let out = try await ai.complete(CompleteRequest(prompt: "A gruff innkeeper greets a stranger."))
 ```
+
+`options: UmicatOptions(depth: "complex")` asks for the model set for *complex*
+in your service's Routing (default *simple*); `maxTokens` caps the reply, and
+with none it may be as long as the model allows. A reply that stopped at the
+cap has `truncated == true`.
 
 Sign-in and renewal are automatic: the first call signs in, and a `401` signs
 in again with a fresh attestation and retries once.
