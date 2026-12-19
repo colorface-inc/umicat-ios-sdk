@@ -29,10 +29,29 @@ SDK); this SDK only wraps it. Policy is all server-side — no secret ships here
 **Validation:** `swift build` compiles; `swift test` runs
 `Tests/UmicatAITests` (URLProtocol stub + fake App Attest + fake Game Center —
 the internal `init(…identityProvider:attest:)` is the seam). The dev-token layer-3 e2e runs against
-prod with no device; real App Attest is layer 4-5 (a real device + an App Store
-Connect app record), deferred like the engines' real-Steam-library launch. Real
-Game Center identity (a signed-in player on a device, verified by prod) is
-likewise unverified until a device run.
+prod with no device. **On a real device:** App Attest passed on prod
+2026-12-12, and Game Center identity 2026-12-18 (umicat iOS app build 221) —
+see umicat-design ADR-071. Run a device test twice: the first sign-in attests,
+only the second exercises the assertion path.
 
 Related: ADR-071, the Android SDK (umicat-android-sdk), the engine SDKs
 (umicat-{godot,unity,unreal}-sdk).
+
+## Request options and reply flags
+
+- `UmicatOptions.depth` / `CompleteRequest.depth` (0.3.1): `"simple"` (default)
+  or `"complex"` — which model the service's Routing sends to. The game never
+  names a model.
+- `maxTokens`: the visible reply's cap. Unset = as long as the model allows
+  (server, ADR-074 D10, 2026-12-19). `truncated` on `ActResponse` /
+  `CompleteResponse` is `true` when the reply stopped at the cap, nil otherwise.
+
+## Releasing
+
+Public repo (MIT), installed with SwiftPM from git tags. SwiftPM accepts the
+`v` prefix: tag `vX.Y.Z` is resolved by `from: "X.Y.Z"`. To release: update
+the README/docs install line, `swift test`, commit, `git tag -a vX.Y.Z`, push
+with `--follow-tags`, then resolve it from a throwaway package
+(`.package(url: "https://github.com/colorface-inc/umicat-ios-sdk", from: "X.Y.Z")`
++ `swift build`). Versions: v0.3.0 and v0.3.1, both 2026-12-19 (private
+before). The docs page is umicat-docs `content/docs/en/ai-service/ios.mdx`.
