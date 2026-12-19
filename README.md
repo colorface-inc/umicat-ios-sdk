@@ -16,7 +16,7 @@ Swift Package Manager — in Xcode, *File → Add Package Dependencies…*, or i
 `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/colorface-inc/umicat-ios-sdk", from: "0.3.1")
+.package(url: "https://github.com/colorface-inc/umicat-ios-sdk", from: "0.4.0")
 ```
 
 App Attest needs the **App Attest capability** in your target (Signing &

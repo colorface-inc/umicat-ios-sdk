@@ -93,7 +93,7 @@ final class PlayerIdentityTests: XCTestCase {
     /// A service that signs in (steamId depends on whether identity came) and
     /// answers act; `actStatuses` scripts the act replies in order.
     private func serve(actStatuses: [Int] = [200], sessionStatus: Int = 200, sessionMessage: String = "",
-                       actTruncated: Bool = false) {
+                       actTruncated: Bool = false, actExtra: [String: Any] = [:]) {
         var acts = actStatuses
         var sessions = 0
         StubURLProtocol.handler = { req, body in
@@ -111,6 +111,7 @@ final class PlayerIdentityTests: XCTestCase {
                 let status = acts.isEmpty ? 200 : acts.removeFirst()
                 var reply: [String: Any] = ["ok": true, "say": "hi"]
                 if actTruncated { reply["truncated"] = true }
+                for (k, v) in actExtra { reply[k] = v }
                 return status == 200 ? (200, reply) : (status, ["message": "expired"])
             }
             return (404, ["message": "no route \(path)"])
@@ -249,5 +250,46 @@ final class PlayerIdentityTests: XCTestCase {
         XCTAssertNil(opts["depth"])
         XCTAssertNil(opts["maxTokens"])
         XCTAssertNil(r.truncated)
+    }
+
+    // MARK: arg limits and required actions
+
+    func testLimitsAndRequiredGoOutAndRejectedAndMissingComeBack() async throws {
+        serve(actExtra: [
+            "rejected": [["name": "set_mood", "args": ["trust": 140], "reason": "trust must be at most 100"]],
+            "missing": ["set_mood"],
+        ])
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        let r = try await ai.act(ActRequest(playbook: "p", actions: [
+            UmicatActionDef(name: "wave", args: ["at": "string"]),
+            UmicatActionDef(name: "set_mood", args: ["trust": "integer", "note": "string"], required: true,
+                            argLimits: ["trust": UmicatArgSpec(min: 0, max: 100),
+                                        "emotion": UmicatArgSpec(oneOf: [.string("CALM"), .string("ANGRY")])]),
+        ]))
+        let sent = StubURLProtocol.seen.last { $0.path.hasSuffix("/act") }!.body["actions"] as! [[String: Any]]
+        XCTAssertNil(sent[0]["required"])
+        XCTAssertEqual((sent[0]["args"] as! [String: Any])["at"] as? String, "string")
+        XCTAssertEqual(sent[1]["required"] as? Bool, true)
+        let args = sent[1]["args"] as! [String: Any]
+        let trust = args["trust"] as! [String: Any]
+        XCTAssertEqual(trust["type"] as? String, "integer")
+        XCTAssertEqual(trust["max"] as? Double, 100)
+        let emotion = args["emotion"] as! [String: Any]
+        XCTAssertEqual(emotion["enum"] as? [String], ["CALM", "ANGRY"])
+        XCTAssertNil(emotion["type"])
+        XCTAssertEqual(args["note"] as? String, "string")
+
+        XCTAssertEqual(r.rejected?.first?.name, "set_mood")
+        XCTAssertEqual(r.rejected?.first?.args, .object(["trust": .integer(140)]))
+        XCTAssertEqual(r.rejected?.first?.reason, "trust must be at most 100")
+        XCTAssertEqual(r.missing, ["set_mood"])
+    }
+
+    func testAPlainReplyHasNoRejectedOrMissing() async throws {
+        serve()
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        let r = try await ai.act(ActRequest(playbook: "p"))
+        XCTAssertNil(r.rejected)
+        XCTAssertNil(r.missing)
     }
 }

@@ -53,5 +53,5 @@ Public repo (MIT), installed with SwiftPM from git tags. SwiftPM accepts the
 the README/docs install line, `swift test`, commit, `git tag -a vX.Y.Z`, push
 with `--follow-tags`, then resolve it from a throwaway package
 (`.package(url: "https://github.com/colorface-inc/umicat-ios-sdk", from: "X.Y.Z")`
-+ `swift build`). Versions: v0.3.0 and v0.3.1, both 2026-12-19 (private
-before). The docs page is umicat-docs `content/docs/en/ai-service/ios.mdx`.
++ `swift build`). Versions: v0.3.0, v0.3.1 and v0.4.0 (arg limits, `required`,
+`rejected`/`missing`), all 2026-12-19 (private before). The docs page is umicat-docs `content/docs/en/ai-service/ios.mdx`.
