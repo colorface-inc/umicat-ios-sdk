@@ -104,6 +104,34 @@ public final class UmicatAI {
         try await call(path: "complete", query: fakeReplies && isDevSession ? [URLQueryItem(name: "fake", value: "1")] : [], body: request)
     }
 
+    // ── memory (ADR-078, 0.5.0) ──────────────────────────────────────────────
+    //  Put `memory: UmicatMemoryOption(...)` on an ActRequest to read and store a
+    //  conversation; these four manage this player's memories directly.
+
+    /// This player's memories.
+    public func memoryList() async throws -> [UmicatMemoryKey] {
+        let r: MemoryListResponse = try await call(path: "memory/list", query: [], body: EmptyBody())
+        return r.memories
+    }
+
+    /// What one memory holds, oldest first.
+    public func memoryRead(_ key: String) async throws -> [UmicatMemoryEntry] {
+        let r: MemoryReadResponse = try await call(path: "memory/read", query: [], body: MemoryKeyBody(key: key))
+        return r.entries
+    }
+
+    /// Forget one memory of this player.
+    public func memoryClear(_ key: String) async throws {
+        let _: MemoryClearResponse = try await call(path: "memory/clear", query: [], body: MemoryKeyBody(key: key))
+    }
+
+    /// Write a fact into a memory ("The player saved the cat."); the character hears
+    /// it as the game speaking. `expiresInDays`: nil keeps the memory's expiry, 0 = never.
+    public func memoryWrite(_ key: String, fact: String, expiresInDays: Int? = nil) async throws {
+        let _: MemoryWriteResponse = try await call(path: "memory/write", query: [],
+                                                    body: MemoryWriteBody(key: key, fact: fact, expiresInDays: expiresInDays))
+    }
+
     /// Sign in now. Normally you don't call this — `act`/`complete` sign in on
     /// demand and renew on a 401 — but it is here for warming up at launch.
     public func signIn() async throws {
@@ -214,13 +242,18 @@ public final class UmicatAI {
             throw UmicatError(code: .transport, status: 0, message: "no HTTP response")
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw UmicatError.fromStatus(http.statusCode, message: messageFrom(data) ?? "request failed")
+            throw UmicatError.fromStatus(http.statusCode, message: messageFrom(data) ?? "request failed", reason: reasonFrom(data))
         }
         do {
             return try JSONDecoder().decode(Res.self, from: data)
         } catch {
             throw UmicatError(code: .server, status: http.statusCode, message: "could not read the reply: \(error.localizedDescription)")
         }
+    }
+
+    private func reasonFrom(_ data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj["code"] as? String
     }
 
     private func messageFrom(_ data: Data) -> String? {
@@ -231,6 +264,12 @@ public final class UmicatAI {
     // ── wire types ───────────────────────────────────────────────────────────
 
     private struct EmptyBody: Encodable {}
+    private struct MemoryKeyBody: Encodable { let key: String }
+    private struct MemoryWriteBody: Encodable { let key: String; let fact: String; let expiresInDays: Int? }
+    private struct MemoryListResponse: Decodable { let memories: [UmicatMemoryKey] }
+    private struct MemoryReadResponse: Decodable { let entries: [UmicatMemoryEntry] }
+    private struct MemoryClearResponse: Decodable { let cleared: Bool? }
+    private struct MemoryWriteResponse: Decodable { let written: Bool? }
     private struct NonceResponse: Decodable { let nonce: String; let expiresAt: Int64 }
     private struct SessionResponse: Decodable { let token: String; let expiresAt: Int64; let steamId: String? }
     private struct AppleSessionBody: Encodable {

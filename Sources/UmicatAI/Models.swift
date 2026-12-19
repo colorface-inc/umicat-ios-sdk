@@ -110,11 +110,60 @@ public struct ActRequest: Codable {
     public var history: [UmicatMessage]?
     public var actions: [UmicatActionDef]?
     public var options: UmicatOptions?
+    /// This call's use of conversation memory (0.5.0). nil = none.
+    public var memory: UmicatMemoryOption?
     public init(playbook: String, observation: JSONValue? = nil, history: [UmicatMessage]? = nil,
-                actions: [UmicatActionDef]? = nil, options: UmicatOptions? = nil) {
+                actions: [UmicatActionDef]? = nil, options: UmicatOptions? = nil, memory: UmicatMemoryOption? = nil) {
         self.playbook = playbook; self.observation = observation; self.history = history
-        self.actions = actions; self.options = options
+        self.actions = actions; self.options = options; self.memory = memory
     }
+}
+
+/// A call's memory use (ADR-078). The service puts this player's stored
+/// conversation under `key` in front of `history` (when `readMaxChars` is set)
+/// and stores this turn (when `write`) — send only the NEW lines in `history` then.
+/// A player who did not sign in has none (403, reason `memory_needs_player`); a
+/// released app reads only once the developer set "Memory per call" in the Dashboard.
+public struct UmicatMemoryOption: Codable {
+    public var key: String
+    public var read: Read?
+    public var write: Bool?
+    /// Expire this many days after this call; 0 = never; nil keeps what the memory has.
+    public var expiresInDays: Int?
+    public struct Read: Codable {
+        public var maxChars: Int
+        public init(maxChars: Int) { self.maxChars = maxChars }
+    }
+    public init(key: String, readMaxChars: Int? = nil, write: Bool = false, expiresInDays: Int? = nil) {
+        self.key = key
+        self.read = readMaxChars.map { Read(maxChars: $0) }
+        self.write = write ? true : nil
+        self.expiresInDays = expiresInDays
+    }
+}
+
+/// What an act call did with memory.
+public struct UmicatMemoryResult: Codable {
+    /// Characters of stored conversation attached to the call.
+    public var attachedChars: Int
+    /// True when this turn was stored.
+    public var stored: Bool
+}
+
+public struct UmicatMemoryKey: Codable {
+    public var key: String
+    public var chars: Int
+    public var entries: Int
+    public var expiresAt: String?
+    public var updatedAt: String?
+}
+
+/// One stored turn or fact. `content` is the stored JSON:
+/// a turn is `{history, say?, do?}`, a fact is `{fact}`.
+public struct UmicatMemoryEntry: Codable {
+    public var kind: String
+    public var content: JSONValue?
+    public var at: String?
 }
 
 /// An action the character chose. The game validates it, then carries it out — the AI proposes, the game decides.
@@ -138,6 +187,8 @@ public struct ActResponse: Codable {
     public var rejected: [UmicatRejectedCall]?
     /// Actions marked `required` with no accepted call this turn. Your game decides what that means. Nil when none.
     public var missing: [String]?
+    /// What this call did with memory; nil when the request asked for none.
+    public var memory: UmicatMemoryResult?
 }
 
 /// A call that broke a declared limit. `reason` is for a developer to read, not to branch on.

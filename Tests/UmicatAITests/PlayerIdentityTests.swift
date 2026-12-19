@@ -114,6 +114,19 @@ final class PlayerIdentityTests: XCTestCase {
                 for (k, v) in actExtra { reply[k] = v }
                 return status == 200 ? (200, reply) : (status, ["message": "expired"])
             }
+            if path.hasSuffix("/memory/list") {
+                return (200, ["memories": [["key": "npc:mira", "chars": 153, "entries": 2, "expiresAt": NSNull(), "updatedAt": "2026-12-18T20:05:00Z"]]])
+            }
+            if path.hasSuffix("/memory/read") {
+                return (200, ["key": body["key"] ?? "", "entries": [["kind": "fact", "content": ["fact": "The player saved the cat."], "at": "2026-12-18T20:05:00Z"]]])
+            }
+            if path.hasSuffix("/memory/clear") { return (200, ["cleared": true, "entries": 2]) }
+            if path.hasSuffix("/memory/write") {
+                if (body["key"] as? String) == "refuse" {
+                    return (403, ["message": "memory needs a signed-in player", "code": "memory_needs_player"])
+                }
+                return (200, ["written": true])
+            }
             return (404, ["message": "no route \(path)"])
         }
     }
@@ -291,5 +304,58 @@ final class PlayerIdentityTests: XCTestCase {
         let r = try await ai.act(ActRequest(playbook: "p"))
         XCTAssertNil(r.rejected)
         XCTAssertNil(r.missing)
+    }
+
+    // MARK: memory (0.5.0)
+
+    func testTheMemoryOptionGoesOutAndItsResultComesBack() async throws {
+        serve(actExtra: ["memory": ["attachedChars": 120, "stored": true]])
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        let r = try await ai.act(ActRequest(playbook: "p",
+                                            memory: UmicatMemoryOption(key: "npc:mira", readMaxChars: 4000, write: true)))
+        let mem = StubURLProtocol.seen.last { $0.path.hasSuffix("/act") }!.body["memory"] as! [String: Any]
+        XCTAssertEqual(mem["key"] as? String, "npc:mira")
+        XCTAssertEqual((mem["read"] as? [String: Any])?["maxChars"] as? Int, 4000)
+        XCTAssertEqual(mem["write"] as? Bool, true)
+        XCTAssertNil(mem["expiresInDays"])
+        XCTAssertEqual(r.memory?.attachedChars, 120)
+        XCTAssertEqual(r.memory?.stored, true)
+    }
+
+    func testACallWithoutMemorySendsNone() async throws {
+        serve()
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        let r = try await ai.act(ActRequest(playbook: "p"))
+        XCTAssertNil(StubURLProtocol.seen.last { $0.path.hasSuffix("/act") }!.body["memory"])
+        XCTAssertNil(r.memory)
+    }
+
+    func testTheFourMemoryCalls() async throws {
+        serve()
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        let keys = try await ai.memoryList()
+        XCTAssertEqual(keys.first?.key, "npc:mira")
+        XCTAssertEqual(keys.first?.entries, 2)
+        let entries = try await ai.memoryRead("npc:mira")
+        XCTAssertEqual(entries.first?.kind, "fact")
+        XCTAssertEqual(entries.first?.content, .object(["fact": .string("The player saved the cat.")]))
+        XCTAssertEqual(StubURLProtocol.seen.last { $0.path.hasSuffix("/memory/read") }!.body["key"] as? String, "npc:mira")
+        try await ai.memoryClear("npc:mira")
+        try await ai.memoryWrite("npc:mira", fact: "x", expiresInDays: 0)
+        let w = StubURLProtocol.seen.last { $0.path.hasSuffix("/memory/write") }!.body
+        XCTAssertEqual(w["fact"] as? String, "x")
+        XCTAssertEqual(w["expiresInDays"] as? Int, 0)
+    }
+
+    func testTheServicesReasonRidesOnTheError() async throws {
+        serve()
+        let ai = client(.none, FakeIdentityProvider(authenticated: false))
+        do {
+            try await ai.memoryWrite("refuse", fact: "x")
+            XCTFail("expected a refusal")
+        } catch let e as UmicatError {
+            XCTAssertEqual(e.code, .forbidden)
+            XCTAssertEqual(e.reason, "memory_needs_player")
+        }
     }
 }

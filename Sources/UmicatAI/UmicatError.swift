@@ -23,10 +23,13 @@ public struct UmicatError: Error, CustomStringConvertible {
     public let code: Code
     public let status: Int
     public let message: String
+    /// The service's own reason when it gives one (`feature_not_enabled`,
+    /// `memory_needs_player`, `memory_not_configured`, …); nil otherwise.
+    public var reason: String? = nil
 
     public var description: String { "UmicatError(\(code), status: \(status)): \(message)" }
 
-    static func fromStatus(_ status: Int, message: String) -> UmicatError {
+    static func fromStatus(_ status: Int, message: String, reason: String? = nil) -> UmicatError {
         let code: Code
         switch status {
         case 400: code = .badRequest
@@ -39,6 +42,6 @@ public struct UmicatError: Error, CustomStringConvertible {
         case 502: code = .upstream
         default: code = .server
         }
-        return UmicatError(code: code, status: status, message: message)
+        return UmicatError(code: code, status: status, message: message, reason: reason)
     }
 }
