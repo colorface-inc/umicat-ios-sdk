@@ -55,6 +55,8 @@ public struct ActResponse: Codable {
     public var say: String?
     public var `do`: [UmicatActionCall]?
     public var usage: UmicatUsage?
+    /// True when the reply stopped at maxTokens: the line may be cut off or missing (and was still charged). Raise maxTokens, or leave it unset. Absent (nil) when the reply is whole.
+    public var truncated: Bool?
 }
 
 /// What `task(_:variables:)` sends: the task's name and the values it declares.
@@ -76,4 +78,6 @@ public struct CompleteResponse: Codable {
     public var ok: Bool
     public var text: String?
     public var usage: UmicatUsage?
+    /// True when the reply stopped at maxTokens: the line may be cut off or missing (and was still charged). Raise maxTokens, or leave it unset. Absent (nil) when the reply is whole.
+    public var truncated: Bool?
 }
